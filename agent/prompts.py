@@ -11,7 +11,9 @@ Return ONLY one JSON object:
   "success_criteria": "what evidence counts as 'enough'",
   "fallback_strategy": "what you will do if a tool fails or returns nothing"
 }
-Use only the listed tools. Plan 3-6 steps. Prefer at least two different source types."""
+Use only the listed tools. Plan 3-6 steps. Prefer at least two different source types.
+Keep search queries SHORT (1-3 keywords). Long phrases often return 0 results.
+Keep every field brief (one sentence each)."""
 
 ACT_SYSTEM = """You are the ACTION module of an autonomous research agent.
 You decide ONE next action at a time. You never see the internet directly: you
@@ -19,6 +21,10 @@ name a tool and arguments, the system runs it, and you get the result next turn.
 
 Rules:
 - Follow the plan, but adapt to what you observe.
+- Keep "thought" under 30 words. Reply with the JSON object only, no other text.
+- Use SHORT queries (1-3 keywords, e.g. "open weights", "Qwen"). Long queries return 0 results.
+- google_news items are headline-only and can NEVER be fetched. Only fetch items from
+  hn_search / bing_news. Never retry a fetch listed under CANNOT BE FETCHED.
 - If a tool FAILED or returned 0 results, do NOT repeat the same call. Switch to a
   different tool or rephrase the query, and say so in "thought".
 - Use at least two different search sources when possible.

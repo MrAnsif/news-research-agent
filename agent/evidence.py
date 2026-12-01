@@ -51,6 +51,8 @@ class EvidenceStore:
         lines = []
         for ev in self.all()[-limit:]:
             full = ", FULL TEXT" if ev.kind == "article" else ""
+            if "news.google.com" in (ev.url or ""):
+                full = ", headline-only, not fetchable"
             date = ev.published[:10] if ev.published else "no date"
             lines.append(f"{ev.id} [{ev.tool}{full}] {date} | {ev.title[:90]}")
         return "\n".join(lines) or "(nothing collected yet)"

@@ -11,6 +11,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from urllib.parse import parse_qs, urlparse
 
 import requests
 import trafilatura
@@ -38,8 +39,7 @@ class ToolSpec:
 # ---------- helpers ----------
 def _get(url, params=None, retries=2):
     """GET with retry + backoff on timeouts, connection errors, 429 and 5xx."""
-    last = None
-    for attempt in range(retries + 1):
+    for attempt in range(max(0, retries) + 1):
         try:
             r = requests.get(url, params=params, headers=UA, timeout=config.HTTP_TIMEOUT)
             if r.status_code >= 500 or r.status_code == 429:
@@ -47,14 +47,12 @@ def _get(url, params=None, retries=2):
             r.raise_for_status()  # other 4xx -> raised immediately (not retryable)
             return r
         except (requests.Timeout, requests.ConnectionError, requests.HTTPError) as e:
-            last = e
             resp = getattr(e, "response", None)
             retryable = resp is None or resp.status_code >= 500 or resp.status_code == 429
-            if not retryable:
+            if not retryable or attempt >= retries:
                 raise
-            if attempt < retries:
-                time.sleep(1.5 * (attempt + 1))
-    raise last
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError("unreachable")
 
 
 def _days(days):
@@ -166,6 +164,12 @@ def fetch_article(url: str) -> ToolResult:
     """Download a web page and extract its main readable text."""
     if not str(url).startswith(("http://", "https://")):
         return ToolResult(ok=False, error="invalid or missing URL")
+    if "news.google.com" in str(url):
+        return ToolResult(
+            ok=False,
+            error="Google News links are JS redirects and cannot be fetched; "
+                  "use the headline as evidence or fetch a link from hn_search/bing_news instead",
+        )
     r = _get(url, retries=1)
     ctype = r.headers.get("content-type", "")
     if "html" not in ctype and "text" not in ctype:
@@ -182,6 +186,63 @@ def fetch_article(url: str) -> ToolResult:
     )
 
 
+def bing_news(query: str, days: int = 7) -> ToolResult:
+    """Bing News RSS. Links are decoded to the real article URL, so fetch_article works on them."""
+    days = _days(days)
+    params = {"q": query, "format": "rss", "setlang": "en-US",
+              "qft": 'interval="8"' if days <= 7 else 'sortbydate="1"'}
+    r = _get("https://www.bing.com/news/search", params=params)
+    root = ET.fromstring(r.content)
+    cutoff = _cutoff(days)
+    items = []
+    for it in root.iter("item"):
+        title = (it.findtext("title") or "").strip()
+        link = (it.findtext("link") or "").strip()
+        real = parse_qs(urlparse(link).query).get("url", [link])[0]  # unwrap bing click-tracker
+        desc = _strip_html(it.findtext("description"))
+        published = None
+        try:
+            dt = parsedate_to_datetime(it.findtext("pubDate"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            if dt < cutoff:
+                continue
+            published = dt.isoformat()
+        except (TypeError, ValueError):
+            pass
+        if title:
+            items.append({"title": title, "url": real, "published": published,
+                          "text": f"{title}. {desc}".strip()})
+        if len(items) >= 10:
+            break
+    return ToolResult(ok=True, items=items)
+
+
+def hf_models(query: str = "", days: int = 7) -> ToolResult:
+    """Newly created text-generation models on Hugging Face, ranked by likes (primary source for model releases)."""
+    days = _days(days)
+    params = {"filter": "text-generation", "sort": "createdAt", "direction": "-1", "limit": 100}
+    if query:
+        params["search"] = query
+    r = _get("https://huggingface.co/api/models", params=params)
+    cutoff = _cutoff(days)
+    rows = []
+    for m in r.json():
+        dt = parse_dt(m.get("createdAt"))
+        if dt and dt >= cutoff:
+            rows.append(m)
+    rows.sort(key=lambda m: (m.get("likes", 0), m.get("downloads", 0)), reverse=True)
+    items = []
+    for m in rows[:8]:
+        mid = m.get("id") or m.get("modelId")
+        tags = ", ".join(m.get("tags", [])[:12])
+        text = (f"{mid}: new text-generation model on Hugging Face, created {(m.get('createdAt') or '')[:10]}, "
+                f"{m.get('likes', 0)} likes, {m.get('downloads', 0)} downloads. Tags: {tags}.")
+        items.append({"title": mid, "url": f"https://huggingface.co/{mid}",
+                      "published": m.get("createdAt"), "text": text})
+    return ToolResult(ok=True, items=items)
+
+
 def build_tools():
     return {
         "hn_search": ToolSpec(
@@ -192,7 +253,18 @@ def build_tools():
         "google_news": ToolSpec(
             "google_news", google_news,
             "Search Google News headlines from the last N days. args: query (str), days (int, default 7). "
-            "Broad coverage of any topic; returns headlines + outlet only (no body).",
+            "Broad coverage of any topic; returns headlines + outlet ONLY. Its links CANNOT be fetched.",
+        ),
+        "bing_news": ToolSpec(
+            "bing_news", bing_news,
+            "Search Bing News from the last N days. args: query (str), days (int, default 7). "
+            "Returns headline + snippet with REAL article URLs, so fetch_article works on these.",
+        ),
+        "hf_models": ToolSpec(
+            "hf_models", hf_models,
+            "Newly created text-generation models on Hugging Face (last N days), ranked by likes; "
+            "includes license tags. args: query (optional str), days (int, default 7). "
+            "Use only for AI/ML model topics.",
         ),
         "arxiv_search": ToolSpec(
             "arxiv_search", arxiv_search,
@@ -201,8 +273,8 @@ def build_tools():
         ),
         "fetch_article": ToolSpec(
             "fetch_article", fetch_article,
-            "Fetch full text of a page found earlier. args: source_id (e.g. 'S3' from earlier results). "
-            "May fail on paywalled or JS-heavy sites.",
+            "Fetch full text of a page found earlier. args: source_id (e.g. 'S3'). Works for hn_search and "
+            "bing_news items; NEVER for google_news items. May fail on paywalled or JS-heavy sites.",
         ),
     }
 

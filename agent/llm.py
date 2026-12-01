@@ -40,8 +40,17 @@ class LLM:
                     ],
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    extra_body={"reasoning_effort": "none"},
                 )
-                return resp.choices[0].message.content or ""
+                message = resp.choices[0].message
+                content = message.content
+
+                if not content or not content.strip():
+                    raise RuntimeError(
+                        f"Model returned empty content. "
+                        f"finish_reason={resp.choices[0].finish_reason}"
+                    )
+                return content
             except OpenAIError as e:  # rate limit, timeout, 5xx, connection...
                 last = e
                 wait = 2**attempt
@@ -58,7 +67,8 @@ class LLM:
         try:
             return extract_json(raw)
         except ValueError as e:
-            self.log.event("llm_json_repair", f"Reply was not valid JSON ({e}); asking again")
+            self.log.event("llm_json_repair", f"Reply was not valid JSON ({e}); asking again",
+                           raw_reply=raw[:400])
             raw = self.chat(
                 system,
                 user + "\n\nYour previous reply was not valid JSON. "

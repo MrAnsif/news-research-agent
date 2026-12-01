@@ -18,6 +18,7 @@ class ResearchAgent:
         self.store = EvidenceStore()
         self.history = []   # one dict per step: step, tool, args, ok, summary, detail
         self.failures = []  # tool errors / empty results, for the report
+        self.unfetchable = set()  # URLs whose fetch already failed
 
     # ------------------------------------------------------------ public
     def run(self, goal):
@@ -52,7 +53,7 @@ class ResearchAgent:
             try:
                 d = self.llm.chat_json(
                     prompts.ACT_SYSTEM, self._decide_prompt(goal, plan, step),
-                    max_tokens=500, temperature=0.3,
+                    max_tokens=700, temperature=0.2,
                 )
             except ValueError as e:
                 self._note(step, None, {}, False, "model returned invalid JSON; step skipped", str(e))
@@ -75,23 +76,33 @@ class ResearchAgent:
                            f"Valid tools: {', '.join(self.tools)}")
                 continue
 
+            shown = dict(args)  # what the model asked for (e.g. source_id), used in messages
             args = self._resolve_args(action, args)
+            if action == "fetch_article" and args.get("url") in self.unfetchable:
+                self._note(step, action, args, False,
+                           f"{action}({self._short_args(shown)}) already failed earlier; skipped",
+                           "That page cannot be fetched. Pick a different source_id or finish.")
+                continue
             key = (action, json.dumps(args, sort_keys=True))
             if key in seen:
-                self._note(step, action, args, False, f"{action} duplicate call skipped",
+                self._note(step, action, args, False,
+                           f"{action}({self._short_args(shown)}) duplicate call skipped",
                            "You already made this exact call. Change tool or query.")
                 continue
             seen.add(key)
-            self._execute(step, action, args)
+            self._execute(step, action, args, shown)
 
         self.log.event("step_limit", f"step budget ({self.max_steps}) exhausted; moving to report")
 
-    def _execute(self, step, action, args):
+    def _execute(self, step, action, args, shown=None):
         self.log.event("tool_call", f"step {step}: {action}({json.dumps(args)})", tool=action, args=args)
         res = safe_call(self.tools, action, args)
+        label = f"{action}({self._short_args(shown if shown is not None else args)})"
 
         if not res.ok:
-            msg = f"{action} FAILED: {res.error}"
+            if action == "fetch_article":
+                self.unfetchable.add(args.get("url"))
+            msg = f"{label} FAILED: {res.error}"
             self.failures.append({"step": step, "tool": action, "args": args,
                                   "kind": "error", "problem": res.error})
             self.log.event("failure", f"step {step}: {msg}", tool=action, error=res.error)
@@ -99,7 +110,7 @@ class ResearchAgent:
                        "Tool failed. Choose a different tool or rephrase the query.")
             return
         if not res.items:
-            msg = f"{action} returned 0 results"
+            msg = f"{label} returned 0 results"
             self.failures.append({"step": step, "tool": action, "args": args,
                                   "kind": "empty", "problem": "0 results"})
             self.log.event("failure", f"step {step}: {msg}", tool=action)
@@ -141,8 +152,8 @@ class ResearchAgent:
         )
         try:
             draft = self.llm.chat_json(prompts.WRITE_SYSTEM, user, max_tokens=3000)
-        except ValueError as e:
-            self.log.event("write_failed", f"writer returned unusable JSON: {e}")
+        except (ValueError, RuntimeError) as e:
+            self.log.event("write_failed", f"writer failed: {e}")
             return {"summary": "The writer module failed to produce valid output.",
                     "developments": [], "conflicts": [],
                     "limitations": ["Report generation failed (invalid JSON)."]}
@@ -170,8 +181,12 @@ class ResearchAgent:
             f"PLAN: {json.dumps(plan)[:2000]}\n\nTOOLS:\n{self._tool_desc()}\n\n"
             f"STEP {step} of {self.max_steps}\n\nHISTORY:\n{hist}\n\n"
             f"LATEST OBSERVATION:\n{latest}\n\nEVIDENCE SO FAR:\n{self.store.digest()}\n\n"
+            f"CANNOT BE FETCHED (do not retry): {self._dead_ids() or 'none'}\n\n"
             "Decide the next action."
         )
+
+    def _dead_ids(self):
+        return ", ".join(e.id for e in self.store.all() if e.url in self.unfetchable)
 
     def _evidence_for_writer(self):
         items = sorted(self.store.all(), key=lambda e: e.kind != "article")  # full text first

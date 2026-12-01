@@ -8,7 +8,7 @@ NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY", "")
 NVIDIA_BASE_URL = os.getenv("NVIDIA_BASE_URL", "https://integrate.api.nvidia.com/v1")
 NVIDIA_MODEL = os.getenv("NVIDIA_MODEL", "minimaxai/minimax-m3.1-flash")
 
-MAX_STEPS = int(os.getenv("MAX_STEPS", "8"))          # hard cap on tool calls
+MAX_STEPS = int(os.getenv("MAX_STEPS", "10"))          # hard cap on tool calls
 LOOKBACK_DAYS = int(os.getenv("LOOKBACK_DAYS", "7"))  # "last week"
 
 HTTP_TIMEOUT = 12        # seconds per HTTP request
