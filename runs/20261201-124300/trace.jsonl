@@ -1,0 +1,5 @@
+{"ts": "2026-12-01T07:13:00+00:00", "kind": "goal", "message": "Research and summarize the top 3 developments in open-source LLMs from the last week."}
+{"ts": "2026-12-01T07:13:00+00:00", "kind": "llm_retry", "message": "LLM call failed (attempt 1); retrying in 2s", "error": "Error code: 410"}
+{"ts": "2026-12-01T07:13:02+00:00", "kind": "llm_retry", "message": "LLM call failed (attempt 2); retrying in 4s", "error": "Error code: 410"}
+{"ts": "2026-12-01T07:13:06+00:00", "kind": "llm_retry", "message": "LLM call failed (attempt 3); retrying in 8s", "error": "Error code: 410"}
+{"ts": "2026-12-01T07:13:15+00:00", "kind": "llm_retry", "message": "LLM call failed (attempt 4); retrying in 16s", "error": "Error code: 410"}
