@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 
 from . import config, prompts
 from .evidence import EvidenceStore
+from .llm import LLMRateLimitError
 from .tools import safe_call
 from .verifier import verify_report
 
@@ -42,7 +43,16 @@ class ResearchAgent:
             f"LOOKBACK: last {self.lookback_days} days\nTOOL-CALL BUDGET: {self.max_steps}\n\n"
             f"TOOLS:\n{self._tool_desc()}"
         )
-        plan = self.llm.chat_json(prompts.PLAN_SYSTEM, user, max_tokens=1200)
+        try:
+            plan = self.llm.chat_json(prompts.PLAN_SYSTEM, user, max_tokens=1200)
+        except LLMRateLimitError as e:
+            self.log.event("rate_limit", "NVIDIA API rate limit (40 RPM) exceeded during planning.", error=str(e))
+            return {"interpretation": goal, "subtopics": [], "steps": [],
+                    "success_criteria": "", "fallback_strategy": ""}
+        except (ValueError, RuntimeError) as e:
+            self.log.event("plan_failed", f"planner failed: {e}")
+            return {"interpretation": goal, "subtopics": [], "steps": [],
+                    "success_criteria": "", "fallback_strategy": ""}
         self.log.event("plan", self._format_plan(plan), plan=plan)
         return plan
 
@@ -58,6 +68,16 @@ class ResearchAgent:
             except ValueError as e:
                 self._note(step, None, {}, False, "model returned invalid JSON; step skipped", str(e))
                 continue
+            except LLMRateLimitError as e:
+                self.log.event(
+                    "rate_limit",
+                    f"NVIDIA API rate limit (40 RPM) exceeded at step {step}; moving to report",
+                    error=str(e),
+                )
+                return
+            except RuntimeError as e:
+                self.log.event("llm_error", f"LLM call failed at step {step}; moving to report", error=str(e))
+                return
 
             action = str(d.get("action", "")).strip()
             args = d.get("args") if isinstance(d.get("args"), dict) else {}
@@ -152,6 +172,11 @@ class ResearchAgent:
         )
         try:
             draft = self.llm.chat_json(prompts.WRITE_SYSTEM, user, max_tokens=3000)
+        except LLMRateLimitError as e:
+            self.log.event("rate_limit", "NVIDIA API rate limit (40 RPM) exceeded during report writing.", error=str(e))
+            return {"summary": "NVIDIA API rate limit (40 RPM) exceeded while generating the report. Please wait a minute and retry.",
+                    "developments": [], "conflicts": [],
+                    "limitations": ["NVIDIA API rate limit (40 RPM) exceeded during report generation."]}
         except (ValueError, RuntimeError) as e:
             self.log.event("write_failed", f"writer failed: {e}")
             return {"summary": "The writer module failed to produce valid output.",

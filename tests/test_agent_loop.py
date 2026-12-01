@@ -3,6 +3,7 @@ import requests
 
 from agent import prompts
 from agent.agent import ResearchAgent
+from agent.llm import LLMRateLimitError
 from agent.logger import RunLogger
 from agent.tools import ToolResult, ToolSpec
 from datetime import datetime, timezone
@@ -81,3 +82,23 @@ def test_all_tools_failing_yields_honest_empty_report():
     result = make_agent(llm).run("goal")
     assert result["report"]["developments"] == []
     assert "No evidence" in result["report"]["summary"]
+
+
+def test_rate_limit_does_not_crash_and_reports_40_rpm():
+    class RateLimitedLLM:
+        model = "fake-model"
+
+        def chat_json(self, system, user, **kw):
+            if system is prompts.PLAN_SYSTEM:
+                return {"interpretation": "i", "subtopics": ["a"], "steps": [],
+                        "success_criteria": "s", "fallback_strategy": "f"}
+            if system is prompts.ACT_SYSTEM:
+                if not getattr(self, "did_search", False):
+                    self.did_search = True
+                    return {"thought": "search", "action": "google_news", "args": {"query": "llm"}}
+                raise LLMRateLimitError("NVIDIA API rate limit (40 RPM) exceeded")
+            raise LLMRateLimitError("NVIDIA API rate limit (40 RPM) exceeded")
+
+    result = make_agent(RateLimitedLLM()).run("goal")
+    assert "NVIDIA API rate limit (40 RPM)" in result["report"]["summary"]
+    assert any("40 RPM" in lim for lim in result["report"]["limitations"])

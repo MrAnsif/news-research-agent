@@ -3,9 +3,17 @@ import json
 import re
 import time
 
-from openai import OpenAI, OpenAIError
+from openai import OpenAI, OpenAIError, RateLimitError
 
 from . import config
+
+
+class LLMRateLimitError(RuntimeError):
+    """Raised when the LLM provider rejects requests due to rate limits (HTTP 429)."""
+
+
+def _is_rate_limit(err):
+    return isinstance(err, RateLimitError) or getattr(err, "status_code", None) == 429 or "429" in str(err)
 
 
 def extract_json(text):
@@ -53,13 +61,16 @@ class LLM:
                 return content
             except OpenAIError as e:  # rate limit, timeout, 5xx, connection...
                 last = e
-                wait = 2**attempt
-                self.log.event(
-                    "llm_retry",
-                    f"LLM call failed (attempt {attempt}); retrying in {wait}s",
-                    error=str(e)[:200],
-                )
-                time.sleep(wait)
+                if attempt < config.LLM_RETRIES:
+                    wait = 2**attempt
+                    self.log.event(
+                        "llm_retry",
+                        f"LLM call failed (attempt {attempt}); retrying in {wait}s",
+                        error=str(e)[:200],
+                    )
+                    time.sleep(wait)
+        if last is not None and _is_rate_limit(last):
+            raise LLMRateLimitError(f"NVIDIA API rate limit (40 RPM) exceeded after {config.LLM_RETRIES} attempts: {last}")
         raise RuntimeError(f"LLM failed after {config.LLM_RETRIES} attempts: {last}")
 
     def chat_json(self, system, user, **kw):
